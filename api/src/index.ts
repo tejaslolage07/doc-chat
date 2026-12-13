@@ -2,6 +2,7 @@ import cookieParser from "cookie-parser";
 import type { NextFunction, Request, Response } from "express";
 import express from "express";
 import { authRouter, requireAuth } from "./auth.js";
+import { chatRouter } from "./chat.js";
 import "./db.js";
 import { documentsRouter } from "./documents.js";
 import { env } from "./env.js";
@@ -22,6 +23,7 @@ app.use("/api/auth", authRouter);
 app.use("/api", requireAuth);
 
 app.use("/api/documents", documentsRouter);
+app.use("/api/chat", chatRouter);
 
 // Keep this error handler registered last, after every route.
 // Log only the error type, never the message (it could contain user text).

@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import Chat from "./components/Chat";
 import Documents from "./components/Documents";
 
 type Me = { id: string; email: string };
@@ -45,10 +46,7 @@ export default function Home() {
       </header>
       <main className="grid flex-1 grid-cols-1 gap-6 p-6 md:grid-cols-2">
         <Documents />
-        <section>
-          <h2 className="text-lg font-semibold">Chat</h2>
-          <p className="mt-2 text-sm text-zinc-500">Chat arrives in the next step.</p>
-        </section>
+        <Chat />
       </main>
     </div>
   );

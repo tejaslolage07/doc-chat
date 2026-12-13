@@ -48,3 +48,48 @@ export async function embed(texts: string[]): Promise<Float32Array[]> {
   }
   return out;
 }
+
+// Some models reject a non-default temperature. Learn that once, then stop sending it.
+let temperatureSupported = true;
+
+/**
+ * One chat call with JSON-schema structured output. The model gets no tools.
+ * Returns the parsed JSON, which the caller must still validate with zod.
+ */
+export async function chatJson(opts: {
+  system: string;
+  user: string;
+  schemaName: string;
+  schema: Record<string, unknown>;
+}): Promise<unknown> {
+  const call = (withTemperature: boolean) =>
+    withRetry(() =>
+      client.chat.completions.create({
+        model: env.CHAT_MODEL,
+        ...(withTemperature ? { temperature: 0 } : {}),
+        messages: [
+          { role: "system", content: opts.system },
+          { role: "user", content: opts.user },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: opts.schemaName, strict: true, schema: opts.schema },
+        },
+      }),
+    );
+
+  let res;
+  try {
+    res = await call(temperatureSupported);
+  } catch (err) {
+    if (temperatureSupported && err instanceof OpenAI.BadRequestError && err.param === "temperature") {
+      temperatureSupported = false;
+      res = await call(false);
+    } else {
+      throw err;
+    }
+  }
+  const message = res.choices[0]?.message;
+  if (!message?.content) throw new Error(message?.refusal ? "Model refused" : "Empty model response");
+  return JSON.parse(message.content) as unknown;
+}
