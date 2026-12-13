@@ -56,8 +56,11 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
 const credentials = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email()),
-  // bcrypt only uses the first 72 bytes, so cap the length instead of silently truncating
-  password: z.string().min(8, "Password must be at least 8 characters").max(72, "Password must be at most 72 characters"),
+  // bcrypt only uses the first 72 bytes, so cap the byte length instead of silently truncating
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .refine((p) => Buffer.byteLength(p, "utf8") <= 72, "Password must be at most 72 bytes"),
 });
 
 const loginBody = z.object({ email: z.string().trim().toLowerCase(), password: z.string() });
