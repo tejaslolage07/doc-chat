@@ -74,24 +74,25 @@ export default function Chat() {
     setMessages((prev) => [...prev, { role: "user", content: question }]);
     setInput("");
     setWaiting(true);
-    let reply: Message;
+    const failed: Message = { role: "assistant", kind: "error", message: "Something went wrong, please try again" };
+    let reply: Message = failed;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, history }),
       });
-      if (res.ok) {
+      // Any non-200 (including the api's 502 when the model is down) is an error, never "not found".
+      if (res.status === 200) {
         const data = (await res.json()) as ChatResponse;
-        reply = data.found
-          ? { role: "assistant", kind: "answer", sentences: data.sentences, sources: data.sources, dropped: data.dropped }
-          : { role: "assistant", kind: "notfound", message: data.message };
-      } else {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        reply = { role: "assistant", kind: "error", message: body?.error ?? "Something went wrong" };
+        if (data.found === true && Array.isArray(data.sentences) && Array.isArray(data.sources)) {
+          reply = { role: "assistant", kind: "answer", sentences: data.sentences, sources: data.sources, dropped: data.dropped ?? 0 };
+        } else if (data.found === false && typeof data.message === "string") {
+          reply = { role: "assistant", kind: "notfound", message: data.message };
+        }
       }
     } catch {
-      reply = { role: "assistant", kind: "error", message: "Could not reach the server" };
+      // network failure or unreadable body: fall through to the generic error message
     }
     setMessages((prev) => [...prev, reply]);
     setWaiting(false);
