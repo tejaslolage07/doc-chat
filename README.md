@@ -67,37 +67,37 @@ Retrieval SQL joins `documents.current_version_id = chunks.version_id` and filte
 
 ## Decisions and trade-offs
 
-[TODO: your judgment. Facts from the code you may want to build on:]
-
-- [TODO: why SQLite + FTS5 + in-JS cosine instead of a vector database. In the code, every question loads all of that user's current chunk embeddings into memory and scores them in a loop.]
-- [TODO: why verification is a substring match on a quote rather than a semantic check. In the code, a citation proves the quote exists in the chunk, not that it supports the sentence.]
-- [TODO: why ingestion runs in-process with no job queue. In the code, a restart marks in-flight versions as failed and the user has to upload again.]
-- [TODO: why a "not found" is preferred over a partial answer. In the code, unverifiable sentences are dropped and only reported as a count.]
-- [TODO: why the new version only replaces the old one once it is ready, and the old version's data is deleted at that point (no way back to v1 after v2 is ready).]
-- [TODO: anything else you decided, for example OpenAI only, cookie auth instead of tokens in headers.]
+- **Verified quotes or no answer.** Every sentence of an answer must cite a quote, and the server checks each quote against the cited chunk (a substring match after normalising case, whitespace, curly quotes, dashes and table pipes). Sentences that fail are dropped; if nothing survives, the user sees "I couldn't find that in your documents." I chose this because users said a wrong answer is worse than no answer. The cost is that some answerable questions get refused, and answers can't be streamed, because they are only shown after verification. The check proves a quote exists in the chunk, not that it supports the sentence.
+- **Privacy in every query.** `userId` comes only from the verified session. Every query on user data filters by `user_id`, and another user's document returns 404, not 403, so its existence isn't revealed. The one statement without a `user_id` filter is the startup recovery that marks interrupted versions as failed; it reads no user data and returns nothing to anyone.
+- **The current-version rule is in the retrieval SQL.** Retrieval joins `documents.current_version_id = chunks.version_id`, so superseded chunks can't be retrieved even if cleanup fails. A new version goes live only after it has finished indexing, and in that same transaction the old version's chunks, index rows and version row are deleted. Its file is unlinked right after the commit.
+- **Hard delete, and no stored chats.** Deleting a document removes its chunks, index rows, versions and files, and the server never stores chat messages or logs document text, questions or answers. The cost is that chat history is lost on refresh.
+- **Hybrid search.** FTS5 keywords plus embeddings, merged with reciprocal rank fusion, because numbers, IDs and clause references match poorly on embeddings alone.
+- **Documents are untrusted input.** The prompt labels source text as data, the model has no tools, and the UI renders model output as plain text, so any URL in it is not a clickable link and nothing is loaded as an image. The prompt also tells the model not to output URLs, but the code does not enforce that.
+- **Chunks never cross a page.** For PDFs, every citation points to an exact page. TXT and MD files are a single page.
+- **SQLite with brute-force vector search in JS.** Each question loads all of that user's current chunk embeddings and scores them in a loop. I'm assuming one user's documents are small enough for this to be fast (I haven't benchmarked it), and it needs no infrastructure beyond the OpenAI key. The cost is single node only; Postgres with pgvector and row-level security is the scale step.
+- **Errors are errors.** If a model call fails or returns unusable output, `/api/chat` answers 502 and the UI shows an error. It is never reported as "not found", because that would be a false statement about the user's documents.
 
 ## What I didn't build and why
 
-Not in the code today (each needs your reason):
-
-- Table-aware PDF parsing (Step 5a). PDFs go through `unpdf` text extraction only, so tables in PDFs come through as plain text lines, not Markdown tables. The chunker can keep Markdown tables together, but nothing yet produces them from PDFs. [TODO: why]
-- Document summaries and suggested questions (Step 5c). The columns exist and the list endpoint returns them (always null), but nothing fills them and the UI doesn't show them. [TODO: why]
-- OCR or any handling for scanned PDFs: they fail with "No readable text found". [TODO: why]
-- Rate limiting, email verification, password reset, account deletion, CSRF tokens beyond `SameSite=Lax`. [TODO: which of these matter and why you skipped them]
-- A job queue, retries of failed ingestion, or cleanup of failed versions (a failed version's row and file stay until its document is deleted). [TODO: why]
-- A production build or deployment setup. Only `npm run dev` has been run. [TODO: why]
-- Other file types (`.docx`, images, HTML) and chat history persistence (deliberately none). [TODO: confirm reasoning]
+- **Table-aware PDF parsing.** I planned per-page transcription with a vision model and a text-layer fallback, and cut it for time. Tables come through as the PDF's text layer, which can scramble columns. The chunker can keep Markdown tables together, but nothing produces them from PDFs yet.
+- **OCR for scanned PDFs.** A PDF with no extractable text fails with "No readable text found in this file." A PDF where only some pages are scanned is accepted, and those pages silently contribute nothing.
+- **Document summaries and suggested questions**, which would help with "I don't always know what's in them". The columns exist and the list endpoint returns them (always null), but nothing fills them and the UI doesn't show them.
+- **DOCX, XLSX and PPTX.** v1 supports PDF, TXT and MD only.
+- **Sharing and teams.** They would complicate the privacy model; v1 is single-owner.
+- **Saved chat history.** Deliberate, see above.
+- **Rate limiting, email verification and password reset.** I kept auth minimal for v1; production would use a managed provider. Nothing in the api is rate limited, not login, upload or chat. There is also no account deletion.
+- **A job queue, Postgres and deployment.** Processing runs in-process, and versions interrupted by a restart are marked failed and must be uploaded again. A failed version's row and file stay until its document is deleted. Only `npm run dev` has been run; there is no production build or deployment setup.
+- **Streaming answers.** Incompatible with verifying the answer before showing it.
 
 ## Biggest risks
 
-[TODO: rank these and add your own. Behaviours in the current code that could hurt:]
+In order:
 
-- [TODO: prompt injection. Mitigations that exist: untrusted-data prompt, no tools, plain-text rendering, `<source` escaping, quote verification. None of them can stop a model from writing a misleading sentence around a real quote.]
-- [TODO: quote verification is a substring test: a 3-character quote passes, and the model sometimes returns quotes cut off mid-word (seen in testing), which verify but read oddly.]
-- [TODO: memory and latency of brute-force vector search as a user's chunk count grows.]
-- [TODO: processing is lost on restart and the OpenAI API is a hard dependency for upload and chat.]
-- [TODO: the UI and the `secure` cookie flag under `NODE_ENV=production` have not been exercised in a browser or in production mode.]
-- [TODO: others.]
+1. **Silently wrong numbers from tables.** Verification proves a quote exists in the document, not that the model read the right row or column. Text-layer extraction of tables makes a wrong read more likely.
+2. **Incomplete answers that look complete.** Retrieval keeps the top 8 chunks (each up to 2000 characters), so a question that spans many pages or the whole collection ("list every clause about X") can get a verified but partial answer. The UI doesn't flag this.
+3. **Third-party data exposure.** Document text, questions and, for follow-ups, recent chat history are sent to the LLM provider for embeddings and answers. Deleting a document removes it from this system, not from the provider. Sensitive users need a zero-retention agreement or self-hosted models. Also, deleting here removes rows and files, but SQLite's `secure_delete` is off and nothing vacuums the database, so deleted text can stay in freed pages of `api/data/app.db` and its write-ahead log until they are reused.
+4. **Prompt injection beyond what's tested.** The only test is one injected instruction in a plain-text file (check 4). The mitigations reduce the risk but don't eliminate it: a malicious document can still skew answers within that user's own documents. Retrieval is per user, so it can't reach other users.
+5. **Operational fragility.** Single-node SQLite, local file storage with no backups, in-process jobs, and no rate limiting on login or anything else.
 
 ## Check results
 
