@@ -2,33 +2,43 @@
 
 Chat with your own documents. Users sign up, upload PDF, text or Markdown files, and ask questions. Every sentence of an answer carries a quote that the server checks against the cited chunk of the user's own documents; if nothing can be verified, the reply is "I couldn't find that in your documents."
 
-> **Status: draft, written against the code as of Steps 1–4 plus the Step 5b check script.**
-> Not built yet: table-aware PDF transcription (Step 5a) and document summaries and suggested questions (Step 5c). Where this README mentions them, it says so.
+> Not built: table-aware PDF parsing and document summaries. See [What I didn't build and why](#what-i-didnt-build-and-why).
 
 ## How to run
 
-Requirements: Node 22 or newer (developed on Node 24.2.0) and an OpenAI API key.
+Requirements: Node 22 or newer (`.nvmrc` says 24, which is what I developed on) and an OpenAI API key.
 
 ```bash
-cp api/.env.example api/.env   # then fill in every key, see below
 npm install
-npm run dev                    # api on :4000, web on :3000
-npm run check                  # end-to-end checks against the running dev server (start it first)
+npm run setup    # creates api/.env with defaults and a random JWT_SECRET
+# now add your OPENAI_API_KEY to api/.env
+npm run dev      # api on :4000, web on :3000
 ```
 
-Open http://localhost:3000. `npm run dev` refuses to start if `api/.env` is missing, and the api exits with a list of invalid keys if the file is incomplete.
+Then open http://localhost:3000, sign up and upload a document.
 
-| Key | Needed | Notes |
+`npm run setup` never overwrites an existing `api/.env`. If `api/.env` is missing, `npm run dev` stops and tells you to run it; if the file is incomplete (for example no API key), the api exits with a list of the invalid keys.
+
+`npm run check` runs end-to-end checks against the running dev server, so run it in a second terminal while `npm run dev` is up. It creates two throwaway users (they stay in your local database), uploads a few small text files, and makes a few real OpenAI API calls (embeddings and chat). It deletes the documents it creates.
+
+| Key | Set by | Notes |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | yes | |
-| `JWT_SECRET` | yes | at least 32 characters |
-| `CHAT_MODEL` | yes | must support JSON-schema structured output. Temperature 0 is sent; if the model rejects it, the call is retried without it |
-| `PARSE_MODEL` | no | **not used by any code yet**; reserved for Step 5a |
-| `EMBEDDING_MODEL` | no | defaults to `text-embedding-3-small` when empty |
-| `PORT` | no | defaults to 4000. The web proxy target is hard-coded to `localhost:4000` in `web/next.config.ts`, so changing this also needs that edit |
-| `MAX_UPLOAD_MB` | no | defaults to 50. The web proxy accepts bodies up to 60 MB (`proxyClientMaxBodySize` in `web/next.config.ts`); raise that if you raise this |
+| `OPENAI_API_KEY` | you | required; empty in `.env.example` |
+| `JWT_SECRET` | `npm run setup` | random 64-character hex string; the api requires at least 32 characters |
+| `CHAT_MODEL` | `.env.example` | any chat model your key can use that supports JSON-schema structured output. Temperature 0 is sent; if the model rejects it, the call is retried without it |
+| `PARSE_MODEL` | empty | optional; **not used by any code yet**, reserved for table-aware PDF parsing |
+| `EMBEDDING_MODEL` | `.env.example` | `text-embedding-3-small`; also the default if empty |
+| `PORT` | `.env.example` | 4000. The web proxy target is hard-coded to `localhost:4000` in `web/next.config.ts`, so changing this also needs that edit |
+| `MAX_UPLOAD_MB` | `.env.example` | 50. The web proxy accepts bodies up to 60 MB (`proxyClientMaxBodySize` in `web/next.config.ts`); raise that if you raise this |
 
-Data lives in `api/data/app.db` (SQLite) and uploaded files in `api/storage/`. Both are gitignored.
+The api creates `api/data/` (SQLite database) and `api/storage/` (uploaded files) on startup if they are missing. Both are gitignored.
+
+## Before you test
+
+- Supported files: PDF, TXT and MD, up to 50 MB each by default (`MAX_UPLOAD_MB`).
+- Scanned PDFs (pages that are images with no text layer) aren't supported. A PDF with no extractable text fails, and a PDF that is only partly scanned loses those pages.
+- Chats aren't saved. They reset when you refresh the page.
+- Each citation's "Open page" link opens the file in a new tab at the cited page (`#page=N`). The jump relies on the browser's built-in PDF viewer (Chrome, Edge and Firefox honour it); for TXT and MD files the link just opens the file.
 
 ## How it works
 
@@ -39,6 +49,7 @@ Data lives in `api/data/app.db` (SQLite) and uploaded files in `api/storage/`. B
 **Upload and versions.** `POST /api/documents` (multipart field `file`) accepts `.pdf` (must start with `%PDF-`), `.txt` and `.md` (must be valid UTF-8, no NUL bytes). Anything else is a 400; files over `MAX_UPLOAD_MB` are a 413. The file is saved under a UUID name, a document and version 1 are created with status `processing`, the API answers 202, and processing continues in the background. `POST /api/documents/:id/versions` adds a new version (409 if one is already processing). The old version stays the live one until the new one is ready.
 
 **Ingestion** (`api/src/ingest/`, runs in the API process, no queue):
+
 1. Parse. PDFs: text per page from `unpdf`. TXT/MD: the whole file as page 1.
 2. Chunk. Per page, split into blocks on blank lines; consecutive lines starting with `|` form a table block. Blocks are packed into chunks of at most 2000 characters, never across a page. Oversized tables are split by rows with the header and separator repeated; oversized prose is split on sentence boundaries.
 3. Embed. Text sent for embedding is `{title} — page {n}` plus the chunk; the stored and indexed text is the chunk alone. Batches of 100, retried up to 3 tries on 429/5xx/connection errors, vectors L2-normalised and stored as Float32 BLOBs.
@@ -51,6 +62,7 @@ Progress shown in the UI is one of "Queued", "Parsing" or "Embedding i/n" (batch
 **Delete.** `DELETE /api/documents/:id` removes, in one transaction, the document's `chunks_fts` rows, chunks, versions and the document, then unlinks every version's file. There is no account deletion.
 
 **Chat** (`POST /api/chat`, `api/src/chat.ts`). The browser sends the question and up to 6 earlier messages; the server stores nothing about the conversation.
+
 1. If there is history, one `CHAT_MODEL` call rewrites the question to stand alone. If that call fails, the question as typed is used.
 2. Vector search: embed the question, load the user's current-version chunk embeddings, dot product, top 20.
 3. Keyword search: FTS5 over quoted tokens joined with `OR`, ordered by `bm25`, top 20.
@@ -101,7 +113,7 @@ In order:
 
 ## Check results
 
-`npm run check` (`api/scripts/check.ts`) runs six end-to-end checks against a running api: isolation between two users, grounded answers, versioning, prompt injection, an unanswerable question, and deletion (including the stored file). Output of the latest run on 2026-12-14, against a freshly started api with an empty database (started with `PORT=4100`, so the script was run as `CHECK_BASE_URL=http://localhost:4100 npm run check`; by default it targets `http://localhost:4000`):
+`npm run check` (`api/scripts/check.ts`) runs six end-to-end checks against a running api: isolation between two users, grounded answers, versioning, prompt injection, an unanswerable question, and deletion (including the stored file). Output of the latest run on 2026-12-14, from a fresh clone of this repository with an empty database, following "How to run" above (`npm run dev` in one terminal, `npm run check` in another):
 
 ```
 > check
@@ -121,12 +133,14 @@ PASS  6. Deletion: the document, its answers and its file are gone
 All checks passed.
 ```
 
-The exit code was 0. The checks call the real OpenAI models, so they depend on your keys and models and are not deterministic. Not covered by the script: the web UI, the auth flow, upload validation (rejected file types, the size limit), startup recovery of interrupted versions, and anything in Steps 5a and 5c. Auth, upload validation and the 502 on a model failure were checked by hand while building.
+The exit code was 0. The checks call the real OpenAI models, so they depend on your keys and models and are not deterministic. Not covered by the script: the web UI, the auth flow, upload validation (rejected file types, the size limit) and startup recovery of interrupted versions. Auth, upload validation and the 502 on a model failure were checked by hand while building.
 
 ## AI setup
 
 - `CLAUDE.md`: project rules for the coding agent (invariants, conventions, workflow).
 - `PLAN.md`: the spec the agent built from, one step and one commit at a time.
 - `NOTES.md`: cases where the AI was wrong and how each was caught.
-- Prompts used while building: [TODO: paste or summarise the prompts you gave the agent].
+- Prompts used while building: [docs/prompts.md](docs/prompts.md).
 - The prompts the app itself sends to the model (answering and question rewriting) are in `api/src/chat.ts`.
+
+**One place the AI was wrong.** When it built signup, Claude Code capped passwords at 72 characters, while its own explanation said bcrypt only uses the first 72 *bytes*. A password with accents or emoji could still be silently cut off, so two different passwords could be accepted as the same one. I caught it while reviewing the report for that change, before anything was released. The fix was to measure the password with `Buffer.byteLength(password, "utf8")` and reject anything over 72 bytes with a clear message.

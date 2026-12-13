@@ -1,12 +1,16 @@
 {
   "name": "docchat",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "workspaces": [
     "api",
     "web"
   ],
   "scripts": {
-    "predev": "node -e \"if(!require('fs').existsSync('api/.env')){console.error('Missing api/.env, copy api/.env.example and fill it in');process.exit(1)}\"",
+    "setup": "node scripts/setup.mjs",
+    "predev": "node -e \"if(!require('fs').existsSync('api/.env')){console.error('Missing api/.env, run npm run setup first');process.exit(1)}\"",
     "dev": "concurrently -n api,web \"npm run dev -w api\" \"npm run dev -w web\"",
     "check": "npm run check -w api"
   },
