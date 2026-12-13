@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import Documents from "./components/Documents";
 
 type Me = { id: string; email: string };
 
@@ -42,7 +43,13 @@ export default function Home() {
           </button>
         </div>
       </header>
-      <main className="flex-1 p-6 text-zinc-500">Documents and chat arrive in the next steps.</main>
+      <main className="grid flex-1 grid-cols-1 gap-6 p-6 md:grid-cols-2">
+        <Documents />
+        <section>
+          <h2 className="text-lg font-semibold">Chat</h2>
+          <p className="mt-2 text-sm text-zinc-500">Chat arrives in the next step.</p>
+        </section>
+      </main>
     </div>
   );
 }

@@ -13,6 +13,9 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     proxyTimeout: 120000,
+    // The proxy buffers request bodies and silently truncates above this (default 10MB).
+    // Keep it above the api's MAX_UPLOAD_MB (default 50).
+    proxyClientMaxBodySize: "60mb",
   },
   async rewrites() {
     return [
